@@ -65,6 +65,10 @@ SoftVPX::~SoftVPX() {
     destroyDecoder();
 }
 
+// libvpx decoder threads: VP8 token partitions, VP9 tile columns or rows
+// (row multithreading, see initDecoder()).
+static const unsigned int kMaxDecoderThreads = 4;
+
 static int GetCPUCoreCount() {
     int cpuCoreCount = 1;
 #if defined(_SC_NPROCESSORS_ONLN)
@@ -86,6 +90,9 @@ status_t SoftVPX::initDecoder() {
     memset(&cfg, 0, sizeof(vpx_codec_dec_cfg_t));
     memset(&flags, 0, sizeof(vpx_codec_flags_t));
     cfg.threads = GetCPUCoreCount();
+    if (cfg.threads > kMaxDecoderThreads) {
+        cfg.threads = kMaxDecoderThreads;
+    }
 
     if (mFrameParallelMode) {
         flags |= VPX_CODEC_USE_FRAME_THREADING;
@@ -97,6 +104,17 @@ status_t SoftVPX::initDecoder() {
                  &cfg, flags))) {
         ALOGE("on2 decoder failed to initialize. (%d)", vpx_err);
         return UNKNOWN_ERROR;
+    }
+
+    if (mMode == MODE_VP9 && cfg.threads > 1) {
+        // Row-based multithreading: the threads share the rows of every
+        // tile instead of taking one tile column each, so streams with
+        // one or two tile columns (anything below 1080p) still use all
+        // of them.
+        vpx_err = vpx_codec_control((vpx_codec_ctx_t *)mCtx, VP9D_SET_ROW_MT, 1);
+        if (vpx_err != VPX_CODEC_OK) {
+            ALOGW("on2 decoder failed to enable row multithreading. (%d)", vpx_err);
+        }
     }
 
     return OK;
